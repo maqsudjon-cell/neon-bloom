@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>Neon Bloom — Hand Flowers</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  :root {
+    --bg: #000000;
+    --ink: #f2f2f2;
+    --dim: #7a7a7a;
+    --mint: #34e0a1;
+    --stem: #4da3ff;
+    --petal: #ff3b57;
+  }
+  html, body {
+    height: 100%;
+    background: var(--bg);
+    overflow: hidden;
+    font-family: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+    color: var(--ink);
+  }
+
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  #cam { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  #view {
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    display: block;
+    background: #000;
+  }
+
+  #intro {
+    position: fixed; inset: 0; z-index: 10;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 28px; padding: 32px; text-align: center;
+    background:
+      radial-gradient(120% 80% at 50% 12%, rgba(255,59,87,0.10), transparent 60%),
+      radial-gradient(120% 80% at 50% 100%, rgba(77,163,255,0.10), transparent 60%),
+      #000;
+  }
+  #intro .eyebrow { font-size: 11px; letter-spacing: 0.42em; color: var(--dim); text-transform: uppercase; }
+  #intro h1 { font-size: clamp(30px, 8vw, 54px); font-weight: 800; line-height: 1.02; letter-spacing: -0.02em; }
+  #intro h1 span { color: var(--petal); }
+  #intro p { max-width: 30ch; font-size: 13px; line-height: 1.7; color: var(--dim); }
+  #go {
+    margin-top: 6px;
+    font-family: inherit; font-size: 14px; font-weight: 700; letter-spacing: 0.06em;
+    color: #000; background: var(--mint);
+    border: none; border-radius: 999px; padding: 18px 40px; cursor: pointer;
+    transition: transform .12s ease, filter .12s ease;
+  }
+  #go:active { transform: scale(0.96); filter: brightness(1.05); }
+  #hint { font-size: 11px; color: #4a4a4a; letter-spacing: 0.03em; }
+
+  #hud {
+    position: fixed; top: env(safe-area-inset-top, 14px); left: 14px; z-index: 5;
+    font-size: 12px; line-height: 1.5; letter-spacing: 0.04em;
+    color: rgba(255,255,255,0.85); text-shadow: 0 1px 6px rgba(0,0,0,0.8);
+    pointer-events: none; white-space: pre;
+  }
+  #hud .k { color: var(--mint); }
+
+  #status {
+    position: fixed; bottom: env(safe-area-inset-bottom, 18px); left: 50%; transform: translateX(-50%);
+    z-index: 5; font-size: 11px; letter-spacing: 0.05em; color: var(--dim);
+    background: rgba(0,0,0,0.5); padding: 8px 16px; border-radius: 999px;
+    pointer-events: none; text-align: center;
+  }
+
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+  <div id="stage">
+    <video id="cam" playsinline autoplay muted></video>
+    <canvas id="view"></canvas>
+  </div>
+
+  <div id="hud" class="hidden"></div>
+  <div id="status" class="hidden">Show your hand to the camera</div>
+
+  <div id="intro">
+    <div class="eyebrow">Neon Bloom</div>
+    <h1>Flowers from <span>your hands</span></h1>
+    <p>Open your palm to bloom. Pinch to scatter. Wave to dance. No touch required.</p>
+    <button id="go">Open camera</button>
+    <div id="hint">Camera never leaves this device</div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3.1640029078/camera_utils.js" crossorigin="anonymous"></script>
+  <script>
+  (function () {
+    var video = document.getElementById("cam");
+    var canvas = document.getElementById("view");
+    var ctx = canvas.getContext("2d");
+    var intro = document.getElementById("intro");
+    var goBtn = document.getElementById("go");
+    var hud = document.getElementById("hud");
+    var statusEl = document.getElementById("status");
+
+    var flowers = [];
+    var MAX_FLOWERS = 220;
+    var lastPinchState = false;
+    var frameCount = 0;
+
+    function randomPetalColor() {
+      var palettes = [
+        ["#ff3b57","#ff6b8a","#ff9db0"],
+        ["#34e0a1","#6bebbe","#a3f0d5"],
+        ["#4da3ff","#7ab8ff","#a8d0ff"],
+        ["#ffe066","#ffea99","#fff2c4"],
+        ["#c084fc","#d7a9ff","#e8ccff"]
+      ];
+      var p = palettes[Math.floor(Math.random() * palettes.length)];
+      return p[Math.floor(Math.random() * p.length)];
+    }
+
+    function addFlower(x, y, scale) {
+      if (flowers.length >= MAX_FLOWERS) flowers.shift();
+      scale = scale || 1;
+      var palette = [randomPetalColor(), randomPetalColor(), randomPetalColor()];
+      flowers.push({
+        x: x, y: y,
+        vx: (Math.random() - 0.5) * 0.3,
+        vy: (Math.random() - 0.5) * 0.3 - 0.1,
+        scale: scale,
+        life: 1,
+        decay: 0.003 + Math.random() * 0.005,
+        petals: 5 + Math.floor(Math.random() * 3),
+        phase: Math.random() * Math.PI * 2,
+        palette: palette,
+        size: 12 + Math.random() * 20
+      });
+    }
+
+    function drawFlower(f) {
+      var s = f.size * f.scale;
+      var rot = f.phase + frameCount * 0.008;
+
+      for (var i = 0; i < f.petals; i++) {
+        var angle = rot + (Math.PI * 2 / f.petals) * i;
+        var px = f.x + Math.cos(angle) * s * 0.5;
+        var py = f.y + Math.sin(angle) * s * 0.5;
+        ctx.beginPath();
+        ctx.ellipse(px, py, s * 0.45, s * 0.2, angle, 0, Math.PI * 2);
+        ctx.fillStyle = f.palette[i % f.palette.length];
+        ctx.globalAlpha = f.life * 0.75;
+        ctx.fill();
+      }
+
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, s * 0.12, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffe066";
+      ctx.globalAlpha = f.life * 0.9;
+      ctx.fill();
+
+      ctx.globalAlpha = f.life * 0.3;
+      ctx.strokeStyle = "#34e0a1";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(f.x, f.y + s * 0.3);
+      ctx.lineTo(f.x + (Math.random() - 0.5) * 4, f.y + s * 0.9);
+      ctx.stroke();
+
+      ctx.globalAlpha = 1;
+    }
+
+    function onResults(results) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+        statusEl.textContent = "Show your hand to the camera";
+        frameCount++;
+        return;
+      }
+
+      statusEl.textContent = results.multiHandLandmarks.length + " hand" + (results.multiHandLandmarks.length > 1 ? "s" : "") + " detected";
+
+      var grad = ctx.createRadialGradient(
+        canvas.width / 2, canvas.height / 2, 0,
+        canvas.width / 2, canvas.height / 2, canvas.width * 0.6
+      );
+      grad.addColorStop(0, "rgba(52,224,161,0.02)");
+      grad.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      for (var h = 0; h < results.multiHandLandmarks.length; h++) {
+        var landmarks = results.multiHandLandmarks[h];
+
+        var tip = [8, 12, 16, 20];
+        for (var t = 0; t < tip.length; t++) {
+          var lm = landmarks[tip[t]];
+          var fx = lm.x * canvas.width;
+          var fy = lm.y * canvas.height;
+          addFlower(fx, fy, 0.4 + lm.z * 2 + 0.3);
+        }
+
+        var wrist = landmarks[0];
+        var wx = wrist.x * canvas.width;
+        var wy = wrist.y * canvas.height;
+        addFlower(wx, wy, 0.6);
+
+        var thumb = landmarks[4];
+        var index = landmarks[8];
+        var dx = (thumb.x - index.x) * canvas.width;
+        var dy = (thumb.y - index.y) * canvas.height;
+        var dist = Math.sqrt(dx * dx + dy * dy);
+        var isPinched = dist < 30;
+
+        if (isPinched && !lastPinchState) {
+          for (var b = 0; b < 18; b++) {
+            var angle = Math.random() * Math.PI * 2;
+            var rad = 20 + Math.random() * 60;
+            addFlower(
+              (thumb.x * canvas.width) + Math.cos(angle) * rad,
+              (thumb.y * canvas.height) + Math.sin(angle) * rad,
+              0.6 + Math.random() * 0.8
+            );
+          }
+        }
+        lastPinchState = isPinched;
+
+        for (var t2 = 0; t2 < tip.length; t2++) {
+          var a = landmarks[tip[t2]];
+          for (var t3 = t2 + 1; t3 < tip.length; t3++) {
+            var b = landmarks[tip[t3]];
+            ctx.beginPath();
+            ctx.moveTo(a.x * canvas.width, a.y * canvas.height);
+            ctx.lineTo(b.x * canvas.width, b.y * canvas.height);
+            ctx.strokeStyle = "rgba(52,224,161,0.08)";
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+        }
+      }
+
+      for (var i = flowers.length - 1; i >= 0; i--) {
+        var f = flowers[i];
+        f.x += f.vx;
+        f.y += f.vy;
+        f.life -= f.decay;
+        if (f.life <= 0) { flowers.splice(i, 1); continue; }
+        drawFlower(f);
+      }
+
+      hud.textContent = "BLOOM " + flowers.length + "\n" + "PINCH to burst";
+      frameCount++;
+    }
+
+    function fail(msg) {
+      statusEl.textContent = "";
+      statusEl.innerHTML = '<span style="color:#ff3b57">' + msg + '</span>';
+      goBtn.disabled = false;
+      goBtn.textContent = "Try again";
+    }
+
+    function start() {
+      if (typeof Hands === "undefined" || typeof Camera === "undefined") {
+        fail("The hand-tracking library did not load. Check your connection and reload.");
+        return;
+      }
+      goBtn.disabled = true;
+      goBtn.textContent = "Loading\u2026";
+
+      var hands = new Hands({
+        locateFile: function (f) {
+          return "https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/" + f;
+        }
+      });
+      hands.setOptions({
+        maxNumHands: 2,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.6,
+        minTrackingConfidence: 0.6
+      });
+      hands.onResults(onResults);
+
+      var camera = new Camera(video, {
+        onFrame: async function () { await hands.send({ image: video }); },
+        width: 1280,
+        height: 720,
+        facingMode: "user"
+      });
+
+      camera.start().then(function () {
+        intro.classList.add("hidden");
+        hud.classList.remove("hidden");
+        statusEl.classList.remove("hidden");
+      }).catch(function (err) {
+        var m = (err && err.name === "NotAllowedError")
+          ? "Camera permission was denied. Allow camera access in your browser, then reload."
+          : "Could not open the camera. Make sure the page is served over HTTPS and no other app is using the camera.";
+        fail(m);
+      });
+    }
+
+    goBtn.addEventListener("click", start);
+  })();
+  </script>
+</body>
+</html>
